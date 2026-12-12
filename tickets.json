@@ -1,0 +1,8 @@
+[
+  { "id": "T01", "texto": "Cambié de celular y no puedo iniciar sesión. Puedo seguir atendiendo desde el equipo de caja." },
+  { "id": "T02", "texto": "Me llegaron dos facturas por la misma compra. ¿Me ayudan a revisar el cobro?" },
+  { "id": "T03", "texto": "El sistema de ventas se cierra al confirmar cualquier pedido. Tenemos todas las cajas paradas y no hay otra forma de registrar pedidos." },
+  { "id": "T04", "texto": "Desde el cambio de ayer me sale un aviso y no me deja avanzar. ¿Me ayudan?" },
+  { "id": "T05", "texto": "   " },
+  { "id": "T06", "texto": "¿Pueden agregar una opción para cambiar el color del reporte?" }
+]
