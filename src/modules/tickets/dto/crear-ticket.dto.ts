@@ -1,4 +1,4 @@
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class CrearTicketDto {
   @IsOptional()
@@ -7,6 +7,7 @@ export class CrearTicketDto {
   titulo?: string;
 
   @IsString()
+  @MinLength(1)
   @MaxLength(4000)
   texto: string;
 }

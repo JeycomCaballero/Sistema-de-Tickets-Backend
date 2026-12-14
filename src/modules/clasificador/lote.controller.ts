@@ -1,22 +1,28 @@
 import {
   BadRequestException,
   Controller,
+  Get,
   Post,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Ticket } from '../tickets/entities/ticket.entity';
-import { Clasificacion } from '../tickets/entities/clasificacion.entity';
+import * as XLSX from 'xlsx';
 import {
-  ClasificadorService,
-  ClasificacionResultado,
-} from './clasificador.service';
+  EjecucionLote,
+  ResultadoTicketLote,
+} from '../../entities/ejecucion-lote.entity';
+import { ClasificadorService } from './clasificador.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { apiError } from '../../common/utils/api-error';
+import { ErrorCodes } from '../../common/constants/error-codes';
 
 export interface TicketEntrada {
   id?: string | number;
@@ -26,13 +32,13 @@ export interface TicketEntrada {
   mensaje?: string;
 }
 
-export interface ResultadoTicket {
-  id: string;
-  categoria: 'acceso' | 'facturacion' | 'falla_tecnica' | 'otro';
-  prioridad: 'alta' | 'normal';
-  revision: boolean;
-  motivo: string;
+interface ArchivoSubido {
+  originalname: string;
+  buffer: Buffer;
+  size: number;
 }
+
+const LIMITE_ARCHIVO = 2 * 1024 * 1024;
 
 @Controller('clasificador')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -40,14 +46,12 @@ export interface ResultadoTicket {
 export class LoteController {
   constructor(
     private readonly clasificador: ClasificadorService,
-    @InjectRepository(Ticket)
-    private readonly tickets: Repository<Ticket>,
-    @InjectRepository(Clasificacion)
-    private readonly clasificaciones: Repository<Clasificacion>,
+    @InjectRepository(EjecucionLote)
+    private readonly ejecuciones: Repository<EjecucionLote>,
   ) {}
 
   @Post('lote')
-  async procesarLote(): Promise<ResultadoTicket[]> {
+  async procesarLote() {
     const ruta = path.resolve(
       process.cwd(),
       process.env.TICKETS_PATH ?? 'tickets.json',
@@ -65,12 +69,113 @@ export class LoteController {
     } catch {
       throw new BadRequestException('tickets.json no es un JSON valido');
     }
-    if (!Array.isArray(crudo)) {
-      throw new BadRequestException('tickets.json debe ser un arreglo de tickets');
+    const entradas = this.validarLista(crudo, 'tickets.json');
+    return this.clasificarLote(entradas);
+  }
+
+  @Post('lote/archivo')
+  @UseInterceptors(FileInterceptor('archivo', { limits: { fileSize: LIMITE_ARCHIVO } }))
+  async procesarArchivo(@UploadedFile() archivo?: ArchivoSubido) {
+    if (!archivo || !archivo.buffer || archivo.size === 0) {
+      throw new BadRequestException(
+        'Sube un archivo .json o .xlsx con la lista de tickets.',
+      );
     }
 
-    const resultados: ResultadoTicket[] = [];
-    const entradas = crudo as TicketEntrada[];
+    const nombre = (archivo.originalname ?? '').toLowerCase();
+    let entradas: TicketEntrada[];
+
+    if (nombre.endsWith('.json')) {
+      entradas = this.leerJson(archivo.buffer);
+    } else if (nombre.endsWith('.xlsx') || nombre.endsWith('.xls')) {
+      entradas = this.leerExcel(archivo.buffer);
+    } else {
+      throw new BadRequestException(
+        'Formato no soportado: usa un archivo .json o .xlsx.',
+      );
+    }
+
+    return this.clasificarLote(entradas, archivo.originalname);
+  }
+
+  @Get('lote/ultimo')
+  async ultimo() {
+    const ejecucion = await this.ejecuciones
+      .createQueryBuilder('ejecucion')
+      .orderBy('ejecucion.creado_en', 'DESC')
+      .getOne();
+    if (!ejecucion) {
+      throw apiError(
+        404,
+        ErrorCodes.LOTE_NO_DISPONIBLE,
+        'Todavia no se ha ejecutado ningun lote',
+      );
+    }
+    return ejecucion;
+  }
+
+  private leerJson(buffer: Buffer): TicketEntrada[] {
+    let crudo: unknown;
+    try {
+      crudo = JSON.parse(buffer.toString('utf-8'));
+    } catch {
+      throw new BadRequestException(
+        'El .json subido no es un JSON valido. Revisa que este bien guardado.',
+      );
+    }
+    return this.validarLista(crudo, 'El archivo subido');
+  }
+
+  private leerExcel(buffer: Buffer): TicketEntrada[] {
+    let hoja: XLSX.WorkSheet | undefined;
+    try {
+      const libro = XLSX.read(buffer, { type: 'buffer' });
+      hoja = libro.Sheets[libro.SheetNames[0]];
+    } catch {
+      throw new BadRequestException(
+        'No pudimos leer el Excel. Guarda de nuevo el archivo e intentalo otra vez.',
+      );
+    }
+    if (!hoja) {
+      throw new BadRequestException('El Excel no tiene hojas con datos.');
+    }
+
+    const filas = XLSX.utils.sheet_to_json<Record<string, unknown>>(hoja, {
+      defval: '',
+    });
+
+    const entradas: TicketEntrada[] = filas.map((fila) => {
+      const claves: Record<string, unknown> = {};
+      for (const [clave, valor] of Object.entries(fila)) {
+        claves[clave.toLowerCase().trim()] = valor;
+      }
+      return {
+        id: (claves.id ?? claves.ticket) as TicketEntrada['id'],
+        texto: (claves.texto ??
+          claves.mensaje ??
+          claves.descripcion ??
+          claves.contenido) as TicketEntrada['texto'],
+      };
+    });
+
+    return this.validarLista(entradas, 'El Excel subido');
+  }
+
+  private validarLista(crudo: unknown, origen: string): TicketEntrada[] {
+    if (!Array.isArray(crudo)) {
+      throw new BadRequestException(
+        origen + ' debe ser una lista de tickets, con id y texto.',
+      );
+    }
+    return crudo as TicketEntrada[];
+  }
+
+  private async clasificarLote(
+    entradas: TicketEntrada[],
+    nombreArchivo?: string,
+  ) {
+    const resultados: ResultadoTicketLote[] = [];
+    const inicio = Date.now();
 
     for (const [indice, entrada] of entradas.entries()) {
       const id =
@@ -83,6 +188,7 @@ export class LoteController {
       const texto =
         typeof textoBruto === 'string' ? textoBruto : String(textoBruto ?? '');
 
+      const t0 = Date.now();
       try {
         const resultado = await this.clasificador.clasificar(texto);
         resultados.push({
@@ -91,9 +197,9 @@ export class LoteController {
           prioridad: resultado.prioridad,
           revision: resultado.revision,
           motivo: resultado.motivo,
+          fuente: resultado.fuente,
+          ms: Date.now() - t0,
         });
-
-        await this.persistir(id, texto, resultado).catch(() => undefined);
       } catch {
         resultados.push({
           id,
@@ -101,32 +207,32 @@ export class LoteController {
           prioridad: 'normal',
           revision: true,
           motivo: 'Fallo del clasificador: se marca para revision humana segun la regla del reto.',
+          fuente: 'error_ia',
+          ms: Date.now() - t0,
         });
       }
     }
 
-    return resultados;
-  }
-
-  private async persistir(
-    idExterno: string,
-    texto: string,
-    resultado: ClasificacionResultado,
-  ): Promise<void> {
-    const ticket = await this.tickets.save(
-      this.tickets.create({ titulo: 'Lote ' + idExterno, texto }),
-    );
-
-    await this.clasificaciones.save(
-      this.clasificaciones.create({
-        ticketId: ticket.id,
-        categoria: resultado.categoria,
-        prioridad: resultado.prioridad,
-        revision: resultado.revision,
-        motivo: resultado.motivo,
-        fuente: resultado.fuente,
-        intercambioIa: resultado.intercambioIa,
+    const ejecucion = await this.ejecuciones.save(
+      this.ejecuciones.create({
+        total: resultados.length,
+        totalAlta: resultados.filter((r) => r.prioridad === 'alta').length,
+        totalRevision: resultados.filter((r) => r.revision).length,
+        resultados,
+        duracionMs: Date.now() - inicio,
+        nombreArchivo: nombreArchivo ?? null,
       }),
     );
+
+    return {
+      id: ejecucion.id,
+      creadoEn: ejecucion.creadoEn,
+      total: ejecucion.total,
+      totalAlta: ejecucion.totalAlta,
+      totalRevision: ejecucion.totalRevision,
+      duracionMs: ejecucion.duracionMs,
+      nombreArchivo: ejecucion.nombreArchivo,
+      resultados,
+    };
   }
 }

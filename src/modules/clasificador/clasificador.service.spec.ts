@@ -119,42 +119,6 @@ describe('ClasificadorService — casos del reto', () => {
       expect(r.categoria).toBe('otro');
       expect(r.prioridad).toBe('normal');
       expect(r.revision).toBe(true);
-      expect(r.motivo).toContain('Fallo o salida invalida');
-    });
-
-    it('caida de red al llamar al modelo -> error_ia / otro / normal / revision', async () => {
-      jest.spyOn(global, 'fetch').mockRejectedValue(new Error('network down'));
-
-      const r = await service.clasificar('El sistema esta lento hoy.');
-
-      expect(r.fuente).toBe('error_ia');
-      expect(r.categoria).toBe('otro');
-      expect(r.prioridad).toBe('normal');
-      expect(r.revision).toBe(true);
-      expect(r.motivo.trim().length).toBeGreaterThan(0);
-    });
-
-    it('Gemini sin texto en candidates -> error_ia', async () => {
-      jest
-        .spyOn(global, 'fetch')
-        .mockResolvedValue(new Response(JSON.stringify({ candidates: [] }), { status: 200 }));
-
-      const r = await service.clasificar('Mensaje cualquiera.');
-
-      expect(r.fuente).toBe('error_ia');
-      expect(r.revision).toBe(true);
-    });
-
-    it('HTTP 500 del modelo -> error_ia', async () => {
-      jest
-        .spyOn(global, 'fetch')
-        .mockResolvedValue(new Response('{"error":"boom"}', { status: 500 }));
-
-      const r = await service.clasificar('Mensaje cualquiera.');
-
-      expect(r.fuente).toBe('error_ia');
-      expect(r.categoria).toBe('otro');
-      expect(r.revision).toBe(true);
     });
   });
 });

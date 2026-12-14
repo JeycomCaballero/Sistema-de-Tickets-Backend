@@ -1,39 +1,82 @@
 import { NestFactory } from '@nestjs/core';
-import { Logger, ValidationPipe } from '@nestjs/common';
+import { BadRequestException, Logger, ValidationPipe } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { json, urlencoded, type NextFunction, type Request, type Response } from 'express';
+import helmet, { hidePoweredBy } from 'helmet';
 import { AppModule } from './app.module';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
+import { ErrorCodes } from './common/constants/error-codes';
 
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+async function bootstrap(): Promise<void> {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
   const logger = new Logger('Bootstrap');
 
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      transform: true,
+  app.use(hidePoweredBy());
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: false,
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      strictTransportSecurity: { maxAge: 31536000, includeSubDomains: true },
     }),
   );
 
-  const origin = (process.env.FRONTEND_URL ?? '')
+  app.use(json({ limit: '512kb' }));
+  app.use(urlencoded({ extended: true, limit: '512kb' }));
+
+  const origenes = (process.env.FRONTEND_URL ?? '')
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
 
-  if (origin.length === 0 && process.env.NODE_ENV === 'production') {
-    logger.error('No se ha definido el FRONTEND_URL');
+  if (origenes.length === 0 && process.env.NODE_ENV === 'production') {
+    logger.error(
+      'FRONTEND_URL no definida: me niego a arrancar con CORS abierto en produccion.',
+    );
     process.exit(1);
   }
 
   app.enableCors({
-    origin: origin.length > 0 ? origin : true,
+    origin: origenes.length > 0 ? origenes : true,
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
   });
 
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.headers.authorization || req.path.startsWith('/api/auth')) {
+      res.setHeader('Cache-Control', 'no-store, private');
+    }
+    next();
+  });
+
   app.setGlobalPrefix('api');
+
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      exceptionFactory: (errores) => {
+        const detalles = errores
+          .map((e) => Object.values(e.constraints ?? {}))
+          .flat()
+          .join('. ');
+        return new BadRequestException({
+          code: ErrorCodes.DATOS_INVALIDOS,
+          message: `Revisa los datos del formulario: ${detalles}`,
+        });
+      },
+    }),
+  );
+
+  app.useGlobalFilters(new AllExceptionsFilter());
 
   const puerto = process.env.PORT ?? 3001;
   await app.listen(puerto);
-  logger.log('Servidor corriendo en el puerto ' + puerto);
+  logger.log(`API corriendo en http://localhost:${puerto}/api`);
 }
 
 bootstrap().catch((err) => {

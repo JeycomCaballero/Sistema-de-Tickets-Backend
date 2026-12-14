@@ -1,13 +1,10 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { Ticket } from '../tickets/entities/ticket.entity';
-import { Clasificacion } from '../tickets/entities/clasificacion.entity';
 import { ClasificadorService } from './clasificador.service';
 import { LoteController } from './lote.controller';
+import { AnalizarController } from './analizar.controller';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Ticket, Clasificacion])],
-  controllers: [LoteController],
+  controllers: [LoteController, AnalizarController],
   providers: [ClasificadorService],
   exports: [ClasificadorService],
 })

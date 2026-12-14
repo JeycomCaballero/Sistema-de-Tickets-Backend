@@ -1,6 +1,6 @@
-import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import * as fs from 'fs';
@@ -8,13 +8,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { ClasificadorService } from './clasificador.service';
 import { LoteController } from './lote.controller';
-import { Ticket } from '../tickets/entities/ticket.entity';
-import { Clasificacion } from '../tickets/entities/clasificacion.entity';
+import { EjecucionLote } from '../../entities/ejecucion-lote.entity';
+import { Usuario } from '../../entities/usuario.entity';
+import { Sesion } from '../../entities/sesion.entity';
 
 describe('LoteController — pipeline del reto', () => {
   let controller: LoteController;
   let rutaTickets: string;
-  const ticketsGuardados: unknown[] = [];
 
   beforeAll(() => {
     rutaTickets = path.join(os.tmpdir(), `tickets-reto-${Date.now()}.json`);
@@ -35,7 +35,6 @@ describe('LoteController — pipeline del reto', () => {
   });
 
   beforeEach(async () => {
-    ticketsGuardados.length = 0;
     const moduleRef = await Test.createTestingModule({
       controllers: [LoteController],
       providers: [
@@ -50,18 +49,20 @@ describe('LoteController — pipeline del reto', () => {
           useValue: { get: (_clave: string) => 'secreto-ficticio' },
         },
         {
-          provide: getRepositoryToken(Ticket),
+          provide: getRepositoryToken(EjecucionLote),
           useValue: {
             create: (x: unknown) => x,
-            save: async (x: unknown) => ({ id: 'uuid-local', ...x }),
+            save: async (x: unknown) => ({ id: 'uuid-local', ...(x as object) }),
+            findOne: async () => null,
           },
         },
         {
-          provide: getRepositoryToken(Clasificacion),
-          useValue: {
-            create: (x: unknown) => x,
-            save: async (x: unknown) => x,
-          },
+          provide: getRepositoryToken(Usuario),
+          useValue: { createQueryBuilder: () => { throw new Error('no usado'); } },
+        },
+        {
+          provide: getRepositoryToken(Sesion),
+          useValue: { createQueryBuilder: () => { throw new Error('no usado'); } },
         },
       ],
     }).compile();
@@ -71,7 +72,8 @@ describe('LoteController — pipeline del reto', () => {
   });
 
   it('devuelve un resultado por ticket conservando el orden de entrada', async () => {
-    const resultados = await controller.procesarLote();
+    const ejecucion = await controller.procesarLote();
+    const resultados = ejecucion.resultados;
 
     expect(resultados).toHaveLength(3);
     expect(resultados.map((r) => r.id)).toEqual(['T01', 'T02', 'T03']);
@@ -84,12 +86,13 @@ describe('LoteController — pipeline del reto', () => {
   });
 
   it('el texto vacio del lote se resuelve ANTES del clasificador (precheck)', async () => {
-    const resultados = await controller.procesarLote();
-    const t02 = resultados.find((r) => r.id === 'T02');
+    const ejecucion = await controller.procesarLote();
+    const t02 = ejecucion.resultados.find((r) => r.id === 'T02');
 
     expect(t02).toBeDefined();
     expect(t02?.revision).toBe(true);
     expect(t02?.categoria).toBe('otro');
+    expect(t02?.fuente).toBe('precheck');
   });
 
   it('un fallo puntual del clasificador NO aborta el lote (regla del reto)', async () => {
@@ -98,7 +101,8 @@ describe('LoteController — pipeline del reto', () => {
       .spyOn(interno.clasificador, 'clasificar')
       .mockRejectedValueOnce(new Error('boom: el clasificador exploto'));
 
-    const resultados = await controller.procesarLote();
+    const ejecucion = await controller.procesarLote();
+    const resultados = ejecucion.resultados;
 
     expect(spy).toHaveBeenCalled();
     expect(resultados).toHaveLength(3);
@@ -109,9 +113,22 @@ describe('LoteController — pipeline del reto', () => {
     expect(t01.prioridad).toBe('normal');
     expect(t01.revision).toBe(true);
     expect(t01.motivo).toContain('Fallo del clasificador');
+    expect(t01.fuente).toBe('error_ia');
 
     const t03 = resultados[2]!;
     expect(t03.categoria).toBe('facturacion');
     expect(t03.revision).toBe(false);
+  });
+
+  it('resume la ejecucion: total, alta y revision cuadran con los resultados', async () => {
+    const ejecucion = await controller.procesarLote();
+
+    expect(ejecucion.total).toBe(3);
+    expect(ejecucion.totalRevision).toBe(
+      ejecucion.resultados.filter((r) => r.revision).length,
+    );
+    expect(ejecucion.totalAlta).toBe(
+      ejecucion.resultados.filter((r) => r.prioridad === 'alta').length,
+    );
   });
 });
