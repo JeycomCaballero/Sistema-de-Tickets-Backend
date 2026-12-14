@@ -11,6 +11,8 @@ import request from 'supertest';
 import { ClasificadorService } from '../src/modules/clasificador/clasificador.service';
 import { LoteController } from '../src/modules/clasificador/lote.controller';
 import { EjecucionLote } from '../src/entities/ejecucion-lote.entity';
+import { Ticket } from '../src/entities/ticket.entity';
+import { Clasificacion } from '../src/entities/clasificacion.entity';
 import { Usuario } from '../src/entities/usuario.entity';
 import { Sesion } from '../src/entities/sesion.entity';
 
@@ -73,6 +75,24 @@ describe('POST /api/clasificador/lote (e2e)', () => {
               ...(x as object),
             }),
             findOne: async () => null,
+          },
+        },
+        {
+          provide: getRepositoryToken(Ticket),
+          useValue: {
+            create: (x: unknown) => x,
+            save: async (x: unknown) => ({
+              id: 'ticket-' + Math.random().toString(36).slice(2, 8),
+              ...(x as object),
+            }),
+            find: async () => [],
+          },
+        },
+        {
+          provide: getRepositoryToken(Clasificacion),
+          useValue: {
+            create: (x: unknown) => x,
+            save: async (x: unknown) => x,
           },
         },
         {

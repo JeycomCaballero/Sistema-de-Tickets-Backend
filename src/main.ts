@@ -3,6 +3,8 @@ import { BadRequestException, Logger, ValidationPipe } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { json, urlencoded, type NextFunction, type Request, type Response } from 'express';
 import helmet, { hidePoweredBy } from 'helmet';
+import * as path from 'path';
+import * as fs from 'fs';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { ErrorCodes } from './common/constants/error-codes';
@@ -26,6 +28,10 @@ async function bootstrap(): Promise<void> {
 
   app.use(json({ limit: '512kb' }));
   app.use(urlencoded({ extended: true, limit: '512kb' }));
+
+  const dirUploads = path.join(process.cwd(), 'uploads');
+  if (!fs.existsSync(dirUploads)) fs.mkdirSync(dirUploads, { recursive: true });
+  app.useStaticAssets(dirUploads, { prefix: '/uploads/' });
 
   const origenes = (process.env.FRONTEND_URL ?? '')
     .split(',')

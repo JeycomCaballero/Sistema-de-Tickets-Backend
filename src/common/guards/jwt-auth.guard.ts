@@ -34,7 +34,9 @@ export class JwtAuthGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const header: string = request.headers['authorization'] ?? '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    const queryToken: string | undefined = request.query?.token;
+    const token =
+      (header.startsWith('Bearer ') ? header.slice(7) : null) ?? queryToken ?? null;
 
     if (!token) {
       throw new UnauthorizedException('Falta el token de acceso');

@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as XLSX from 'xlsx';
@@ -17,6 +17,8 @@ import {
   EjecucionLote,
   ResultadoTicketLote,
 } from '../../entities/ejecucion-lote.entity';
+import { Ticket } from '../../entities/ticket.entity';
+import { Clasificacion } from '../../entities/clasificacion.entity';
 import { ClasificadorService } from './clasificador.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -38,6 +40,14 @@ interface ArchivoSubido {
   size: number;
 }
 
+interface EntradaNormalizada {
+  indice: number;
+  id: string;
+  texto: string;
+  idOriginal?: string;
+  idReasignado?: string;
+}
+
 const LIMITE_ARCHIVO = 2 * 1024 * 1024;
 
 @Controller('clasificador')
@@ -48,6 +58,10 @@ export class LoteController {
     private readonly clasificador: ClasificadorService,
     @InjectRepository(EjecucionLote)
     private readonly ejecuciones: Repository<EjecucionLote>,
+    @InjectRepository(Ticket)
+    private readonly tickets: Repository<Ticket>,
+    @InjectRepository(Clasificacion)
+    private readonly clasificaciones: Repository<Clasificacion>,
   ) {}
 
   @Post('lote')
@@ -170,55 +184,210 @@ export class LoteController {
     return crudo as TicketEntrada[];
   }
 
-  private async clasificarLote(
-    entradas: TicketEntrada[],
-    nombreArchivo?: string,
-  ) {
-    const resultados: ResultadoTicketLote[] = [];
-    const inicio = Date.now();
-
-    for (const [indice, entrada] of entradas.entries()) {
+  private normalizar(entradas: TicketEntrada[]): EntradaNormalizada[] {
+    return entradas.map((entrada, i) => {
       const id =
         entrada && entrada.id !== undefined && entrada.id !== null
-          ? String(entrada.id)
-          : String(indice + 1);
-
+          ? String(entrada.id).trim() || String(i + 1)
+          : String(i + 1);
       const textoBruto =
         entrada?.texto ?? entrada?.descripcion ?? entrada?.contenido ?? entrada?.mensaje;
       const texto =
         typeof textoBruto === 'string' ? textoBruto : String(textoBruto ?? '');
+      return { indice: i, id, texto };
+    });
+  }
 
+  /**
+   * Validacion 1: detecta IDs duplicados DENTRO del archivo.
+   * Para cada grupo de IDs repetidos elige la entrada "mas valida"
+   * (texto no vacio; en empate, la primera) y marca el resto como invalidado.
+   * Devuelve { validas, invalidadas } conservando el orden original.
+   */
+  private depurarDuplicadosEnArchivo(
+    normalizadas: EntradaNormalizada[],
+  ): {
+    validas: EntradaNormalizada[];
+    invalidadas: { entrada: EntradaNormalizada; motivo: string }[];
+  } {
+    const grupos = new Map<string, EntradaNormalizada[]>();
+    for (const e of normalizadas) {
+      const arr = grupos.get(e.id) ?? [];
+      arr.push(e);
+      grupos.set(e.id, arr);
+    }
+
+    const elegidas = new Set<EntradaNormalizada>();
+    for (const arr of grupos.values()) {
+      if (arr.length === 1) {
+        elegidas.add(arr[0]);
+        continue;
+      }
+      const mejor =
+        arr.find((e) => e.texto.trim().length > 0) ?? arr[0];
+      elegidas.add(mejor);
+    }
+
+    const validas: EntradaNormalizada[] = [];
+    const invalidadas: { entrada: EntradaNormalizada; motivo: string }[] = [];
+    for (const e of normalizadas) {
+      if (elegidas.has(e)) {
+        validas.push(e);
+      } else {
+        invalidadas.push({
+          entrada: e,
+          motivo:
+            'ID duplicado dentro del archivo: se procesa solo la entrada valida y se ignoran las demas.',
+        });
+      }
+    }
+    return { validas, invalidadas };
+  }
+
+  /**
+   * Validacion 2: para cada entrada valida cuyo idExterno ya exista en la DB
+   * (tickets de origen lote), reasigna un nuevo idExterno unico (sufijo -R2, -R3, ...)
+   * para poder validarla y guardarla sin pisar el ticket previo.
+   */
+  private async reasignarDuplicadosVsDb(
+    validas: EntradaNormalizada[],
+  ): Promise<{ reasignadas: EntradaNormalizada[]; totalReasignados: number }> {
+    const ids = validas.map((v) => v.id);
+    if (ids.length === 0) return { reasignadas: [], totalReasignados: 0 };
+
+    const existentes = await this.tickets.find({
+      where: { origen: 'lote', idExterno: In(ids) },
+      select: { idExterno: true },
+    });
+    const enDb = new Set(existentes.map((t) => t.idExterno));
+    const usadosEnBatch = new Set(validas.map((v) => v.id));
+
+    let reasignados = 0;
+    for (const entrada of validas) {
+      if (!enDb.has(entrada.id)) {
+        // no colisiona con la DB: se mantiene el id original
+        continue;
+      }
+      const original = entrada.id;
+      let n = 2;
+      let candidato = `${original}-R${n}`;
+      while (enDb.has(candidato) || usadosEnBatch.has(candidato)) {
+        n += 1;
+        candidato = `${original}-R${n}`;
+      }
+      entrada.idOriginal = original;
+      entrada.idReasignado = candidato;
+      entrada.id = candidato;
+      usadosEnBatch.add(candidato);
+      reasignados += 1;
+    }
+    return { reasignadas: validas, totalReasignados: reasignados };
+  }
+
+  private async clasificarLote(
+    entradas: TicketEntrada[],
+    nombreArchivo?: string,
+  ) {
+    const inicio = Date.now();
+    const normalizadas = this.normalizar(entradas);
+
+    const { validas, invalidadas } =
+      this.depurarDuplicadosEnArchivo(normalizadas);
+
+    const { totalReasignados } = await this.reasignarDuplicadosVsDb(validas);
+
+    const resultados: (ResultadoTicketLote & { indice: number })[] = [];
+
+    for (const entrada of validas) {
       const t0 = Date.now();
       try {
-        const resultado = await this.clasificador.clasificar(texto);
+        const resultado = await this.clasificador.clasificar(entrada.texto);
+        const requiereManual =
+          resultado.prioridad === 'alta' || resultado.revision;
+
+        const ticket = await this.tickets.save(
+          this.tickets.create({
+            texto: entrada.texto,
+            estado: 'abierto',
+            origen: 'lote',
+            idExterno: entrada.id,
+            atendidoManual: requiereManual,
+          }),
+        );
+
+        await this.clasificaciones.save(
+          this.clasificaciones.create({
+            ticketId: ticket.id,
+            categoria: resultado.categoria,
+            prioridad: resultado.prioridad,
+            revision: resultado.revision,
+            motivo: resultado.motivo,
+            fuente: resultado.fuente,
+            intercambioIa: resultado.intercambioIa,
+          }),
+        );
+
         resultados.push({
-          id,
+          indice: entrada.indice,
+          id: entrada.id,
           categoria: resultado.categoria,
           prioridad: resultado.prioridad,
           revision: resultado.revision,
           motivo: resultado.motivo,
           fuente: resultado.fuente,
           ms: Date.now() - t0,
+          ticketId: ticket.id,
+          idOriginal: entrada.idOriginal,
+          idReasignado: entrada.idReasignado,
         });
       } catch {
         resultados.push({
-          id,
+          indice: entrada.indice,
+          id: entrada.id,
           categoria: 'otro',
           prioridad: 'normal',
           revision: true,
-          motivo: 'Fallo del clasificador: se marca para revision humana segun la regla del reto.',
+          motivo:
+            'Fallo del clasificador: se marca para revision humana segun la regla del reto.',
           fuente: 'error_ia',
           ms: Date.now() - t0,
+          idOriginal: entrada.idOriginal,
+          idReasignado: entrada.idReasignado,
         });
       }
     }
 
+    for (const { entrada, motivo } of invalidadas) {
+      resultados.push({
+        indice: entrada.indice,
+        id: entrada.id,
+        categoria: '',
+        prioridad: '',
+        revision: true,
+        motivo,
+        fuente: 'invalidado',
+        ms: 0,
+        invalidado: true,
+        motivoInvalidacion: motivo,
+      });
+    }
+
+    resultados.sort((a, b) => a.indice - b.indice);
+    const limpios = resultados.map(({ indice, ...resto }) => resto);
+
+    const totalAlta = limpios.filter(
+      (r) => !r.invalidado && r.prioridad === 'alta',
+    ).length;
+    const totalRevision = limpios.filter((r) => r.revision).length;
+
     const ejecucion = await this.ejecuciones.save(
       this.ejecuciones.create({
-        total: resultados.length,
-        totalAlta: resultados.filter((r) => r.prioridad === 'alta').length,
-        totalRevision: resultados.filter((r) => r.revision).length,
-        resultados,
+        total: limpios.length,
+        totalAlta,
+        totalRevision,
+        totalInvalidados: invalidadas.length,
+        totalReasignados,
+        resultados: limpios,
         duracionMs: Date.now() - inicio,
         nombreArchivo: nombreArchivo ?? null,
       }),
@@ -230,9 +399,11 @@ export class LoteController {
       total: ejecucion.total,
       totalAlta: ejecucion.totalAlta,
       totalRevision: ejecucion.totalRevision,
+      totalInvalidados: ejecucion.totalInvalidados,
+      totalReasignados: ejecucion.totalReasignados,
       duracionMs: ejecucion.duracionMs,
       nombreArchivo: ejecucion.nombreArchivo,
-      resultados,
+      resultados: limpios,
     };
   }
 }
