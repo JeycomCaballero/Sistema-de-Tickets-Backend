@@ -1,10 +1,12 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Ticket, EstadoTicket } from '../../entities/ticket.entity';
+import { Ticket, EstadoTicket, OrigenTicket } from '../../entities/ticket.entity';
 import { Clasificacion } from '../../entities/clasificacion.entity';
-import { Respuesta } from '../../entities/respuesta.entity';
+import { Respuesta, ImagenAdjunta } from '../../entities/respuesta.entity';
 import { ClasificadorService } from '../clasificador/clasificador.service';
+import { NotificacionesService } from '../notificaciones/notificaciones.service';
+import { ChatService } from '../chat/chat.service';
 import { CrearTicketDto } from './dto/crear-ticket.dto';
 import { ActualizarTicketDto } from './dto/actualizar-ticket.dto';
 import { ResponderTicketDto } from './dto/responder-ticket.dto';
@@ -27,15 +29,23 @@ export class TicketsService {
     @InjectRepository(Respuesta)
     private readonly respuestas: Repository<Respuesta>,
     private readonly clasificador: ClasificadorService,
+    private readonly notificaciones: NotificacionesService,
+    private readonly chat: ChatService,
   ) {}
 
-  async crear(usuarioId: string, dto: CrearTicketDto) {
+  async crear(
+    usuarioId: string,
+    email: string,
+    nombre: string,
+    dto: CrearTicketDto,
+  ) {
     const ticket = await this.tickets.save(
       this.tickets.create({
         titulo: dto.titulo?.trim() || undefined,
         texto: dto.texto,
         usuarioId,
         estado: 'abierto',
+        origen: 'usuario',
       }),
     );
 
@@ -60,6 +70,11 @@ export class TicketsService {
       await this.tickets.update(ticket.id, { atendidoManual: true });
       ticket.atendidoManual = true;
     }
+
+    void this.notificaciones.avisarProcesando(
+      { email, nombre },
+      { id: ticket.id, titulo: ticket.titulo, texto: ticket.texto },
+    );
 
     const { intercambioIa, ...clasificacionPublica } = guardada;
 
@@ -106,9 +121,12 @@ export class TicketsService {
     if (filtros.revision === true) {
       qb.andWhere('clasificacion.revision = true');
     }
+    if (filtros.origen) {
+      qb.andWhere('ticket.origen = :origen', { origen: filtros.origen });
+    }
     if (filtros.q) {
       qb.andWhere(
-        '(ticket.titulo ILIKE :q OR ticket.texto ILIKE :q OR usuario.nombre ILIKE :q OR usuario.email ILIKE :q)',
+        '(ticket.titulo ILIKE :q OR ticket.texto ILIKE :q OR ticket.id_externo ILIKE :q OR usuario.nombre ILIKE :q OR usuario.email ILIKE :q)',
         { q: '%' + filtros.q + '%' },
       );
     }
@@ -142,19 +160,38 @@ export class TicketsService {
   }
 
   async actualizar(id: string, dto: ActualizarTicketDto) {
-    const ticket = await this.tickets.findOne({ where: { id } });
+    const ticket = await this.tickets.findOne({
+      where: { id },
+      relations: { usuario: true },
+    });
     if (!ticket) throw new NotFoundException('Ticket no encontrado');
 
+    const estadoPrevio = ticket.estado;
     if (dto.estado !== undefined) ticket.estado = dto.estado;
     if (dto.atendidoManual !== undefined) {
       ticket.atendidoManual = dto.atendidoManual;
     }
 
-    return this.tickets.save(ticket);
+    const guardado = await this.tickets.save(ticket);
+
+    if (dto.estado !== undefined && dto.estado !== estadoPrevio) {
+      this.chat.difundir(id, 'estado', { id, estado: dto.estado });
+      if (dto.estado === 'resuelto' && ticket.usuario) {
+        void this.notificaciones.avisarResuelto(
+          { email: ticket.usuario.email, nombre: ticket.usuario.nombre },
+          { id: ticket.id, titulo: ticket.titulo, texto: ticket.texto },
+        );
+      }
+    }
+
+    return guardado;
   }
 
   async cerrar(id: string, usuarioId: string, esAdmin: boolean) {
-    const ticket = await this.tickets.findOne({ where: { id } });
+    const ticket = await this.tickets.findOne({
+      where: { id },
+      relations: { usuario: true },
+    });
     if (!ticket) throw new NotFoundException('Ticket no encontrado');
 
     if (!esAdmin && ticket.usuarioId !== usuarioId) {
@@ -162,22 +199,45 @@ export class TicketsService {
     }
 
     ticket.estado = 'resuelto' as EstadoTicket;
-    return this.tickets.save(ticket);
+    const guardado = await this.tickets.save(ticket);
+
+    this.chat.difundir(id, 'estado', { id, estado: 'resuelto' });
+    if (ticket.usuario) {
+      void this.notificaciones.avisarResuelto(
+        { email: ticket.usuario.email, nombre: ticket.usuario.nombre },
+        { id: ticket.id, titulo: ticket.titulo, texto: ticket.texto },
+      );
+    }
+
+    return guardado;
   }
 
   async responder(
     id: string,
     usuarioId: string,
     nombre: string,
+    email: string,
     esAdmin: boolean,
     dto: ResponderTicketDto,
   ) {
-    const ticket = await this.tickets.findOne({ where: { id } });
+    const ticket = await this.tickets.findOne({
+      where: { id },
+      relations: { usuario: true },
+    });
     if (!ticket) throw new NotFoundException('Ticket no encontrado');
 
     if (!esAdmin && ticket.usuarioId !== usuarioId) {
       throw new ForbiddenException('Ese ticket no es tuyo');
     }
+
+    const imagenes: ImagenAdjunta[] | null = dto.imagenes && dto.imagenes.length > 0
+      ? dto.imagenes.map((img) => ({
+          url: img.url,
+          nombre: img.nombre,
+          tipo: img.tipo,
+          tamano: img.tamano,
+        }))
+      : null;
 
     const respuesta = await this.respuestas.save(
       this.respuestas.create({
@@ -186,6 +246,7 @@ export class TicketsService {
         autorNombre: nombre,
         esStaff: esAdmin,
         mensaje: dto.mensaje,
+        imagenes,
       }),
     );
 
@@ -197,6 +258,28 @@ export class TicketsService {
       ticket.estado = 'abierto';
       await this.tickets.save(ticket);
     }
+
+    if (esAdmin && ticket.usuario) {
+      void this.notificaciones.avisarRespondido(
+        { email: ticket.usuario.email, nombre: ticket.usuario.nombre },
+        { id: ticket.id, titulo: ticket.titulo, texto: ticket.texto },
+        dto.mensaje,
+      );
+    }
+
+    this.chat.difundir(id, 'mensaje', {
+      respuesta: {
+        id: respuesta.id,
+        ticketId: respuesta.ticketId,
+        autorId: respuesta.autorId,
+        autorNombre: respuesta.autorNombre,
+        esStaff: respuesta.esStaff,
+        mensaje: respuesta.mensaje,
+        imagenes: respuesta.imagenes,
+        creadoEn: respuesta.creadoEn,
+      },
+      estado: ticket.estado,
+    });
 
     return { respuesta, estado: ticket.estado };
   }
@@ -238,6 +321,7 @@ export class TicketsService {
       .addSelect(`COUNT(*) FILTER (WHERE ticket.estado = 'abierto')`, 'abiertos')
       .addSelect(`COUNT(*) FILTER (WHERE ticket.estado = 'en_proceso')`, 'en_proceso')
       .addSelect(`COUNT(*) FILTER (WHERE ticket.estado = 'resuelto')`, 'resueltos')
+      .addSelect(`COUNT(*) FILTER (WHERE ticket.origen = 'lote')`, 'lote')
       .getRawOne<Record<string, string>>();
 
     const porCategoria = await this.clasificaciones
@@ -269,9 +353,54 @@ export class TicketsService {
       abiertos: Number(fila?.abiertos ?? 0),
       enProceso: Number(fila?.en_proceso ?? 0),
       resueltos: Number(fila?.resueltos ?? 0),
+      delLote: Number(fila?.lote ?? 0),
       altaPrioridad: Number(alta?.total ?? 0),
       enRevision: Number(revision?.total ?? 0),
       porCategoria: categorias,
     };
+  }
+
+  async reporteCsv(filtros: FiltroTicketsDto): Promise<string> {
+    const tickets = await this.todos(filtros);
+    const encabezado = [
+      'id',
+      'id_externo',
+      'origen',
+      'creado_en',
+      'estado',
+      'categoria',
+      'prioridad',
+      'revision',
+      'cliente',
+      'email',
+      'titulo',
+      'texto',
+      'total_respuestas',
+    ];
+    const escapar = (valor: unknown): string => {
+      const s = valor === null || valor === undefined ? '' : String(valor);
+      const necesita = /[",\n\r]/.test(s);
+      const limpio = s.replace(/"/g, '""');
+      return necesita ? `"${limpio}"` : limpio;
+    };
+    const filas = tickets.map((t) => {
+      const c = t.clasificaciones?.[0];
+      return [
+        t.id,
+        t.idExterno ?? '',
+        t.origen,
+        new Date(t.creadoEn).toISOString(),
+        t.estado,
+        c?.categoria ?? '',
+        c?.prioridad ?? '',
+        c?.revision ? 'si' : 'no',
+        t.cliente?.nombre ?? '',
+        t.cliente?.email ?? '',
+        t.titulo ?? '',
+        t.texto,
+        t.totalRespuestas ?? 0,
+      ].map(escapar).join(',');
+    });
+    return [encabezado.join(','), ...filas].join('\r\n');
   }
 }

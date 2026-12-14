@@ -8,6 +8,11 @@ export interface ResultadoTicketLote {
   motivo: string;
   fuente: string;
   ms: number;
+  invalidado?: boolean;
+  motivoInvalidacion?: string;
+  idOriginal?: string;
+  idReasignado?: string;
+  ticketId?: string;
 }
 
 @Entity('ejecuciones_lote')
@@ -23,6 +28,12 @@ export class EjecucionLote {
 
   @Column({ type: 'int', name: 'total_revision' })
   totalRevision: number;
+
+  @Column({ type: 'int', name: 'total_invalidados', default: 0 })
+  totalInvalidados: number;
+
+  @Column({ type: 'int', name: 'total_reasignados', default: 0 })
+  totalReasignados: number;
 
   @Column({ type: 'jsonb' })
   resultados: ResultadoTicketLote[];

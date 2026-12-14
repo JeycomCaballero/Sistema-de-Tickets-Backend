@@ -9,6 +9,8 @@ import * as path from 'path';
 import { ClasificadorService } from './clasificador.service';
 import { LoteController } from './lote.controller';
 import { EjecucionLote } from '../../entities/ejecucion-lote.entity';
+import { Ticket } from '../../entities/ticket.entity';
+import { Clasificacion } from '../../entities/clasificacion.entity';
 import { Usuario } from '../../entities/usuario.entity';
 import { Sesion } from '../../entities/sesion.entity';
 
@@ -54,6 +56,24 @@ describe('LoteController — pipeline del reto', () => {
             create: (x: unknown) => x,
             save: async (x: unknown) => ({ id: 'uuid-local', ...(x as object) }),
             findOne: async () => null,
+          },
+        },
+        {
+          provide: getRepositoryToken(Ticket),
+          useValue: {
+            create: (x: unknown) => x,
+            save: async (x: unknown) => ({
+              id: 'ticket-' + Math.random().toString(36).slice(2, 8),
+              ...(x as object),
+            }),
+            find: async () => [],
+          },
+        },
+        {
+          provide: getRepositoryToken(Clasificacion),
+          useValue: {
+            create: (x: unknown) => x,
+            save: async (x: unknown) => x,
           },
         },
         {

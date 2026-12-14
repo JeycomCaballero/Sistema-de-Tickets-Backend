@@ -8,15 +8,18 @@ import { CommonModule } from './common/common.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsuariosModule } from './modules/usuarios/usuarios.module';
 import { TicketsModule } from './modules/tickets/tickets.module';
+import { NotificacionesModule } from './modules/notificaciones/notificaciones.module';
+import { ChatModule } from './modules/chat/chat.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     ThrottlerModule.forRoot({
       throttlers: [
-        { name: 'default', ttl: 60_000, limit: 120 },
+        { name: 'default', ttl: 60_000, limit: 300 },
         { name: 'auth', ttl: 60_000, limit: 10 },
         { name: 'clasificador', ttl: 60_000, limit: 20 },
+        { name: 'chat', ttl: 60_000, limit: 60 },
       ],
     }),
     TypeOrmModule.forRootAsync({ useFactory: typeOrmConfig }),
@@ -24,6 +27,8 @@ import { TicketsModule } from './modules/tickets/tickets.module';
     AuthModule,
     UsuariosModule,
     TicketsModule,
+    NotificacionesModule,
+    ChatModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

@@ -4,6 +4,7 @@ import { Clasificacion } from './clasificacion.entity';
 import { Respuesta } from './respuesta.entity';
 
 export type EstadoTicket = 'abierto' | 'en_proceso' | 'resuelto';
+export type OrigenTicket = 'usuario' | 'lote';
 
 @Entity('tickets')
 export class Ticket {
@@ -31,6 +32,21 @@ export class Ticket {
 
   @Column({ name: 'atendido_manual', default: false })
   atendidoManual: boolean;
+
+  @Column({
+    type: 'text',
+    name: 'id_externo',
+    nullable: true,
+    comment: 'ID original del archivo en cargas masivas (lote). NULL en tickets de usuario.',
+  })
+  idExterno?: string | null;
+
+  @Column({
+    type: 'text',
+    default: 'usuario',
+    comment: 'Como entro el ticket: usuario (portal) o lote (carga masiva).',
+  })
+  origen: OrigenTicket;
 
   @CreateDateColumn({ name: 'creado_en' })
   creadoEn: Date;

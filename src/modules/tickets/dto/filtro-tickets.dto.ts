@@ -25,4 +25,9 @@ export class FiltroTicketsDto {
   @IsString()
   @MaxLength(120)
   q?: string;
+
+  @IsOptional()
+  @IsIn(['usuario', 'lote'], { message: 'Origen invalido' })
+  origen?: 'usuario' | 'lote';
 }
+
