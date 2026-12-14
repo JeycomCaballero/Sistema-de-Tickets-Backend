@@ -1,6 +1,7 @@
 import { Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, OneToMany } from 'typeorm';
-import { Usuario } from '../../usuarios/entities/usuario.entity';
+import { Usuario } from './usuario.entity';
 import { Clasificacion } from './clasificacion.entity';
+import { Respuesta } from './respuesta.entity';
 
 export type EstadoTicket = 'abierto' | 'en_proceso' | 'resuelto';
 
@@ -36,4 +37,7 @@ export class Ticket {
 
   @OneToMany(() => Clasificacion, (clasificacion) => clasificacion.ticket)
   clasificaciones?: Clasificacion[];
+
+  @OneToMany(() => Respuesta, (respuesta) => respuesta.ticket)
+  respuestas?: Respuesta[];
 }

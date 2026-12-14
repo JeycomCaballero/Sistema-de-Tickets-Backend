@@ -10,8 +10,9 @@ import * as path from 'path';
 import request from 'supertest';
 import { ClasificadorService } from '../src/modules/clasificador/clasificador.service';
 import { LoteController } from '../src/modules/clasificador/lote.controller';
-import { Clasificacion } from '../src/modules/tickets/entities/clasificacion.entity';
-import { Ticket } from '../src/modules/tickets/entities/ticket.entity';
+import { EjecucionLote } from '../src/entities/ejecucion-lote.entity';
+import { Usuario } from '../src/entities/usuario.entity';
+import { Sesion } from '../src/entities/sesion.entity';
 
 describe('POST /api/clasificador/lote (e2e)', () => {
   let app: INestApplication;
@@ -63,18 +64,24 @@ describe('POST /api/clasificador/lote (e2e)', () => {
           useValue: { get: (_clave: string) => 'secreto-ficticio' },
         },
         {
-          provide: getRepositoryToken(Ticket),
+          provide: getRepositoryToken(EjecucionLote),
           useValue: {
             create: (x: unknown) => x,
-            save: async (x: unknown) => ({ id: 'uuid-simulado', ...x }),
+            save: async (x: unknown) => ({
+              id: 'uuid-simulado',
+              creadoEn: new Date().toISOString(),
+              ...(x as object),
+            }),
+            findOne: async () => null,
           },
         },
         {
-          provide: getRepositoryToken(Clasificacion),
-          useValue: {
-            create: (x: unknown) => x,
-            save: async (x: unknown) => x,
-          },
+          provide: getRepositoryToken(Usuario),
+          useValue: { createQueryBuilder: () => { throw new Error('no usado'); } },
+        },
+        {
+          provide: getRepositoryToken(Sesion),
+          useValue: { createQueryBuilder: () => { throw new Error('no usado'); } },
         },
       ],
     }).compile();
@@ -101,15 +108,15 @@ describe('POST /api/clasificador/lote (e2e)', () => {
       .set(headers)
       .expect(201);
 
-    expect(Array.isArray(res.body)).toBe(true);
-    expect(res.body.map((r: { id: string }) => r.id)).toEqual([
+    expect(res.body.total).toBe(4);
+    expect(res.body.resultados.map((r: { id: string }) => r.id)).toEqual([
       'E-CLARO',
       'E-AMBIGUO',
       'E-VACIO',
       'E-FACTURA',
     ]);
 
-    const [claro, ambiguo, vacio, factura] = res.body;
+    const [claro, ambiguo, vacio] = res.body.resultados;
 
     expect(claro.categoria).toBe('acceso');
     expect(claro.prioridad).toBe('normal');
@@ -123,7 +130,7 @@ describe('POST /api/clasificador/lote (e2e)', () => {
     expect(vacio.prioridad).toBe('normal');
     expect(vacio.revision).toBe(true);
 
-    for (const r of res.body) {
+    for (const r of res.body.resultados) {
       expect(['acceso', 'facturacion', 'falla_tecnica', 'otro']).toContain(
         r.categoria,
       );
@@ -181,24 +188,24 @@ describe('POST /api/clasificador/lote (e2e)', () => {
         .set(headers)
         .expect(201);
 
-      expect(res.body).toHaveLength(4);
-      expect(res.body.map((r: { id: string }) => r.id)).toEqual([
+      expect(res.body.total).toBe(4);
+      expect(res.body.resultados.map((r: { id: string }) => r.id)).toEqual([
         'E-CLARO',
         'E-AMBIGUO',
         'E-VACIO',
         'E-FACTURA',
       ]);
 
-      expect(res.body[0].categoria).toBe('otro');
-      expect(res.body[0].prioridad).toBe('normal');
-      expect(res.body[0].revision).toBe(true);
-      expect(res.body[0].motivo).toContain('Fallo o salida invalida');
+      expect(res.body.resultados[0].categoria).toBe('otro');
+      expect(res.body.resultados[0].prioridad).toBe('normal');
+      expect(res.body.resultados[0].revision).toBe(true);
+      expect(res.body.resultados[0].motivo).toContain('Fallo o salida invalida');
 
-      expect(res.body[1].categoria).toBe('otro');
-      expect(res.body[1].revision).toBe(true);
-      expect(res.body[2].revision).toBe(true);
-      expect(res.body[3].categoria).toBe('facturacion');
-      expect(res.body[3].revision).toBe(false);
+      expect(res.body.resultados[1].categoria).toBe('otro');
+      expect(res.body.resultados[1].revision).toBe(true);
+      expect(res.body.resultados[2].revision).toBe(true);
+      expect(res.body.resultados[3].categoria).toBe('facturacion');
+      expect(res.body.resultados[3].revision).toBe(false);
 
       expect(llamada).toBe(3);
     } finally {

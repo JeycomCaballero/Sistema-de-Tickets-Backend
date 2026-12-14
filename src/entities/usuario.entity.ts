@@ -1,5 +1,7 @@
 import { Column, CreateDateColumn, Entity, OneToMany } from 'typeorm';
-import { Ticket } from '../../tickets/entities/ticket.entity';
+import { Ticket } from './ticket.entity';
+import { Respuesta } from './respuesta.entity';
+import { Sesion } from './sesion.entity';
 
 export enum RolUsuario {
   ADMIN = 'admin',
@@ -31,4 +33,10 @@ export class Usuario {
 
   @OneToMany(() => Ticket, (ticket) => ticket.usuario)
   tickets?: Ticket[];
+
+  @OneToMany(() => Respuesta, (respuesta) => respuesta.autor)
+  respuestas?: Respuesta[];
+
+  @OneToMany(() => Sesion, (sesion) => sesion.usuario)
+  sesiones?: Sesion[];
 }

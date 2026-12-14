@@ -1,20 +1,30 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { typeOrmConfig } from './config/typeorm.config';
+import { CommonModule } from './common/common.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsuariosModule } from './modules/usuarios/usuarios.module';
 import { TicketsModule } from './modules/tickets/tickets.module';
-import { ClasificadorModule } from './modules/clasificador/clasificador.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ThrottlerModule.forRoot({
+      throttlers: [
+        { name: 'default', ttl: 60_000, limit: 120 },
+        { name: 'auth', ttl: 60_000, limit: 10 },
+        { name: 'clasificador', ttl: 60_000, limit: 20 },
+      ],
+    }),
     TypeOrmModule.forRootAsync({ useFactory: typeOrmConfig }),
+    CommonModule,
     AuthModule,
     UsuariosModule,
     TicketsModule,
-    ClasificadorModule,
   ],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

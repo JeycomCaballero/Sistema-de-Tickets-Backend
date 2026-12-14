@@ -3,7 +3,6 @@ import { Ticket } from './ticket.entity';
 
 export type Categoria = 'acceso' | 'facturacion' | 'falla_tecnica' | 'otro';
 export type Prioridad = 'alta' | 'normal';
-
 export type Fuente = 'gemini' | 'local' | 'precheck' | 'error_ia';
 
 @Entity('clasificaciones')
