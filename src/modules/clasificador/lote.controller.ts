@@ -198,12 +198,6 @@ export class LoteController {
     });
   }
 
-  /**
-   * Validacion 1: detecta IDs duplicados DENTRO del archivo.
-   * Para cada grupo de IDs repetidos elige la entrada "mas valida"
-   * (texto no vacio; en empate, la primera) y marca el resto como invalidado.
-   * Devuelve { validas, invalidadas } conservando el orden original.
-   */
   private depurarDuplicadosEnArchivo(
     normalizadas: EntradaNormalizada[],
   ): {
@@ -244,11 +238,6 @@ export class LoteController {
     return { validas, invalidadas };
   }
 
-  /**
-   * Validacion 2: para cada entrada valida cuyo idExterno ya exista en la DB
-   * (tickets de origen lote), reasigna un nuevo idExterno unico (sufijo -R2, -R3, ...)
-   * para poder validarla y guardarla sin pisar el ticket previo.
-   */
   private async reasignarDuplicadosVsDb(
     validas: EntradaNormalizada[],
   ): Promise<{ reasignadas: EntradaNormalizada[]; totalReasignados: number }> {
@@ -264,10 +253,7 @@ export class LoteController {
 
     let reasignados = 0;
     for (const entrada of validas) {
-      if (!enDb.has(entrada.id)) {
-        // no colisiona con la DB: se mantiene el id original
-        continue;
-      }
+      if (!enDb.has(entrada.id)) continue;
       const original = entrada.id;
       let n = 2;
       let candidato = `${original}-R${n}`;

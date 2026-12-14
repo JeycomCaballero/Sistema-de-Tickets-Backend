@@ -44,7 +44,6 @@ export class ChatService {
       try {
         res.write(`: keepalive\n\n`);
       } catch {
-        // el cierre lo maneja el evento 'close' del response
       }
     }
   }
