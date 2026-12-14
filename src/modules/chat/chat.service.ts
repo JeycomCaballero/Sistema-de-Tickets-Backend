@@ -1,12 +1,39 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import type { Response } from 'express';
+import { Ticket } from '../../entities/ticket.entity';
 
 type Suscriptor = Response;
+
+interface UsuarioChat {
+  sub: string;
+  rol: string;
+}
 
 @Injectable()
 export class ChatService {
   private readonly logger = new Logger(ChatService.name);
   private readonly salas = new Map<string, Set<Suscriptor>>();
+  private readonly ultimaSenal = new Map<string, number>();
+
+  constructor(
+    @InjectRepository(Ticket)
+    private readonly tickets: Repository<Ticket>,
+  ) {}
+
+  async puedeAcceder(usuario: UsuarioChat, ticketId: string): Promise<void> {
+    const ticket = await this.tickets.findOne({ where: { id: ticketId } });
+    if (!ticket) throw new NotFoundException('Ticket no encontrado');
+    if (usuario.rol !== 'admin' && ticket.usuarioId !== usuario.sub) {
+      throw new ForbiddenException('Ese ticket no es tuyo');
+    }
+  }
 
   registrar(ticketId: string, res: Suscriptor): () => void {
     let sala = this.salas.get(ticketId);
@@ -46,5 +73,13 @@ export class ChatService {
       } catch {
       }
     }
+  }
+
+  avisarEscribiendo(ticketId: string, usuarioId: string, nombre: string): void {
+    const clave = `${ticketId}:${usuarioId}`;
+    const ahora = Date.now();
+    if (ahora - (this.ultimaSenal.get(clave) ?? 0) < 1_200) return;
+    this.ultimaSenal.set(clave, ahora);
+    this.difundir(ticketId, 'escribiendo', { usuarioId, nombre });
   }
 }

@@ -16,9 +16,10 @@ import { ChatModule } from './modules/chat/chat.module';
     ConfigModule.forRoot({ isGlobal: true }),
     ThrottlerModule.forRoot({
       throttlers: [
-        { name: 'default', ttl: 60_000, limit: 120 },
+        { name: 'default', ttl: 60_000, limit: 300 },
         { name: 'auth', ttl: 60_000, limit: 10 },
         { name: 'clasificador', ttl: 60_000, limit: 20 },
+        { name: 'chat', ttl: 60_000, limit: 60 },
       ],
     }),
     TypeOrmModule.forRootAsync({ useFactory: typeOrmConfig }),
