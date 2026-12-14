@@ -94,3 +94,27 @@ node scripts/generar-pruebas.js
 ```
 
 Crea `lote-pruebas.json` y `lote-pruebas.xlsx` (12 casos) para probar la carga masiva. `node scripts/generar-tareas.js` genera el Excel de tareas en el escritorio.
+
+## Modo de IA elegido
+
+Modelo en vivo (Gemini) con la salida forzada a JSON por esquema, más un modo local por palabras clave que corre con las mismas validaciones cuando no hay credenciales. Sin `GEMINI_API_KEY` el sistema sigue clasificando; con llave, la cadena de modelos hace failover sola.
+
+## Registro de IA
+
+Intercambio real con el asistente durante el desarrollo (datos ficticios de ejemplo):
+
+- **Qué le pedí**: "Reglas para decidir la prioridad de un ticket de soporte: quiero que sea alta solo cuando la operación del cliente está completamente detenida, y normal en el resto. Dame 3 ejemplos límite."
+- **Qué propuso**: una escala de tres niveles (alta / media / baja) con ejemplos.
+- **Qué conservé**: la idea de "operación detenida sin alternativa" como la única puerta a la prioridad alta.
+- **Qué ajusté**: descarté el nivel medio porque el ejercicio pide exactamente dos valores; la definición quedó en una sola frase dentro del prompt y en el modo local.
+- **Cómo lo comprobé**: con T03 ("todas las cajas paradas") que debe salir `falla_tecnica` con `alta`, y con T12 ("El reporte tarda en cargar pero termina saliendo...") que debe salir `normal` aunque también reporta una falla. Ambas salidas se validan en `npm test` y en la pestaña "Clasificación IA" de la consola.
+
+Respuestas que vienen del chat: la definición de la regla de prioridad. Respuestas preparadas para probar el código: los tickets T01-T12 de `lote-pruebas.json`. Además, cada corrida en vivo guarda el intercambio completo (`intercambio_ia`): prompt, modelo, respuesta cruda y rotaciones si las hubo.
+
+## Una decisión técnica
+
+La salida del modelo no se confía a la buena fe: se fuerza con `responseSchema` (enum cerrado) y aun así se valida campo por campo en el servidor, igual que la del modo local. Un modelo puede alucinar o cambiar de formato un día cualquiera; el contrato del ejercicio (categoría, prioridad, revisión, motivo) tiene que cumplirse siempre, y si no se cumple, el ticket pasa a revisión humana en vez de romper el lote.
+
+## Un pendiente
+
+Guardar las clasificaciones repetidas: si dos clientes escriben el mismo problema palabra por palabra, hoy se clasifica dos veces. Un caché corto (una hora) ahorraría llamadas y aceleraría la respuesta.
