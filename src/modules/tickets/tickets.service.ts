@@ -1,4 +1,9 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Ticket, EstadoTicket, OrigenTicket } from '../../entities/ticket.entity';
@@ -6,7 +11,7 @@ import { Clasificacion } from '../../entities/clasificacion.entity';
 import { Respuesta, ImagenAdjunta } from '../../entities/respuesta.entity';
 import { ClasificadorService } from '../clasificador/clasificador.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
-import { ChatService } from '../chat/chat.service';
+import { ChatRegistry } from '../chat/chat.registry';
 import { CrearTicketDto } from './dto/crear-ticket.dto';
 import { ActualizarTicketDto } from './dto/actualizar-ticket.dto';
 import { ResponderTicketDto } from './dto/responder-ticket.dto';
@@ -21,6 +26,8 @@ function sinIntercambio(clasificaciones?: Clasificacion[]): ClasificacionPublica
 
 @Injectable()
 export class TicketsService {
+  private readonly logger = new Logger(TicketsService.name);
+
   constructor(
     @InjectRepository(Ticket)
     private readonly tickets: Repository<Ticket>,
@@ -30,7 +37,7 @@ export class TicketsService {
     private readonly respuestas: Repository<Respuesta>,
     private readonly clasificador: ClasificadorService,
     private readonly notificaciones: NotificacionesService,
-    private readonly chat: ChatService,
+    private readonly chat: ChatRegistry,
   ) {}
 
   async crear(
@@ -49,7 +56,11 @@ export class TicketsService {
       }),
     );
 
-    const clasificacion = await this.clasificador.clasificar(dto.texto);
+    // Flujo de producción: si el modelo vivo falla (cuota, red, salida rara),
+    // el motor local rescata la clasificación para no mandar todo a revisión.
+    const clasificacion = await this.clasificador.clasificar(dto.texto, {
+      rescateLocal: true,
+    });
 
     const guardada = await this.clasificaciones.save(
       this.clasificaciones.create({
@@ -175,7 +186,7 @@ export class TicketsService {
     const guardado = await this.tickets.save(ticket);
 
     if (dto.estado !== undefined && dto.estado !== estadoPrevio) {
-      this.chat.difundir(id, 'estado', { id, estado: dto.estado });
+      this.chat.difundirEstado(id, dto.estado);
       if (dto.estado === 'resuelto' && ticket.usuario) {
         void this.notificaciones.avisarResuelto(
           { email: ticket.usuario.email, nombre: ticket.usuario.nombre },
@@ -201,7 +212,7 @@ export class TicketsService {
     ticket.estado = 'resuelto' as EstadoTicket;
     const guardado = await this.tickets.save(ticket);
 
-    this.chat.difundir(id, 'estado', { id, estado: 'resuelto' });
+    this.chat.difundirEstado(id, 'resuelto');
     if (ticket.usuario) {
       void this.notificaciones.avisarResuelto(
         { email: ticket.usuario.email, nombre: ticket.usuario.nombre },
@@ -212,11 +223,47 @@ export class TicketsService {
     return guardado;
   }
 
+  /**
+   * Fallos de red contra Supabase: solo errores de ESTABLECER la conexión
+   * (DNS y conexiones rechazadas/tardías). En esos casos la instrucción no
+   * llegó al servidor, así que reintentar no duplica escrituras.
+   */
+  private esErrorDeRed(error: unknown): boolean {
+    const e = error as { code?: string; cause?: { code?: string } };
+    const codigo = e?.code ?? e?.cause?.code ?? '';
+    return ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ETIMEDOUT'].includes(
+      codigo,
+    );
+  }
+
   async responder(
     id: string,
     usuarioId: string,
     nombre: string,
     email: string,
+    esAdmin: boolean,
+    dto: ResponderTicketDto,
+  ) {
+    // Un fallo de DNS es transitorio: un reintento único con 1,2 s de aire
+    // absorbe la mayoría sin que el usuario note el error.
+    for (let intento = 0; ; intento++) {
+      try {
+        return await this.responderUnaVez(id, usuarioId, nombre, esAdmin, dto);
+      } catch (error) {
+        if (intento >= 1 || !this.esErrorDeRed(error)) throw error;
+        const codigo = (error as { code?: string }).code ?? 'red';
+        this.logger.warn(
+          'Fallo de red al responder (' + codigo + '): reintento una vez.',
+        );
+        await new Promise((res) => setTimeout(res, 1_200));
+      }
+    }
+  }
+
+  private async responderUnaVez(
+    id: string,
+    usuarioId: string,
+    nombre: string,
     esAdmin: boolean,
     dto: ResponderTicketDto,
   ) {
@@ -250,13 +297,28 @@ export class TicketsService {
       }),
     );
 
-    if (esAdmin && ticket.estado === 'abierto') {
-      ticket.estado = 'en_proceso';
-      await this.tickets.save(ticket);
-    }
-    if (!esAdmin && ticket.estado === 'resuelto') {
-      ticket.estado = 'abierto';
-      await this.tickets.save(ticket);
+    // El mensaje ya está guardado: si el cambio de estado falla por red, se
+    // registra y se sigue —el estado se corrige en la siguiente acción—.
+    // Perder la respuesta del usuario sería mucho peor que un badge atrasado.
+    const estadoPrevio = ticket.estado;
+    try {
+      if (esAdmin && ticket.estado === 'abierto') {
+        ticket.estado = 'en_proceso';
+        await this.tickets.save(ticket);
+      }
+      if (!esAdmin && ticket.estado === 'resuelto') {
+        ticket.estado = 'abierto';
+        await this.tickets.save(ticket);
+      }
+    } catch (error) {
+      ticket.estado = estadoPrevio;
+      this.logger.warn(
+        'No se pudo actualizar el estado del ticket ' +
+          id +
+          ' (' +
+          (error as Error).message +
+          '): la respuesta ya quedo guardada.',
+      );
     }
 
     if (esAdmin && ticket.usuario) {
@@ -267,19 +329,7 @@ export class TicketsService {
       );
     }
 
-    this.chat.difundir(id, 'mensaje', {
-      respuesta: {
-        id: respuesta.id,
-        ticketId: respuesta.ticketId,
-        autorId: respuesta.autorId,
-        autorNombre: respuesta.autorNombre,
-        esStaff: respuesta.esStaff,
-        mensaje: respuesta.mensaje,
-        imagenes: respuesta.imagenes,
-        creadoEn: respuesta.creadoEn,
-      },
-      estado: ticket.estado,
-    });
+    this.chat.difundirMensaje(id, respuesta, ticket.estado);
 
     return { respuesta, estado: ticket.estado };
   }

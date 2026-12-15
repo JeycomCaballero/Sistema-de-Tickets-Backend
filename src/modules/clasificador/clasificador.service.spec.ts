@@ -120,5 +120,41 @@ describe('ClasificadorService — casos del reto', () => {
       expect(r.prioridad).toBe('normal');
       expect(r.revision).toBe(true);
     });
+
+    it('fallo del modelo CON rescate local -> el motor local clasifica en vez de revisión manual', async () => {
+      jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(respuestaGemini({}, 500));
+
+      const clara = await service.clasificar(
+        'Me llegaron dos facturas por la misma compra.',
+        { rescateLocal: true },
+      );
+      expect(clara.fuente).toBe('local');
+      expect(clara.categoria).toBe('facturacion');
+      expect(clara.revision).toBe(false);
+      expect(clara.motivo).toContain('Modelo en vivo no disponible');
+
+      const ambigua = await service.clasificar(
+        'Desde el cambio de ayer me sale un aviso y no me deja avanzar.',
+        { rescateLocal: true },
+      );
+      expect(ambigua.fuente).toBe('local');
+      expect(ambigua.revision).toBe(true);
+      expect(ambigua.motivo).toContain('Modelo en vivo no disponible');
+    });
+
+    it('fallo del modelo SIN rescate -> se mantiene el contrato del reto (error_ia)', async () => {
+      jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(respuestaGemini({}, 500));
+
+      const r = await service.clasificar(
+        'Me llegaron dos facturas por la misma compra.',
+      );
+      expect(r.fuente).toBe('error_ia');
+      expect(r.categoria).toBe('otro');
+      expect(r.revision).toBe(true);
+    });
   });
 });

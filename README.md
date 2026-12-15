@@ -34,7 +34,10 @@ La API queda en `http://localhost:3003/api` (o como la configures en la varible 
 2. Sin `GEMINI_API_KEY`: reglas locales por palabras clave, con las mismas validaciones (`local`).
 3. Con llave: Gemini con salida forzada a JSON por esquema. La llave viaja en el header de  `x-goog-api-key`.
 
-Cualquier salida fuera de dominio (categoría o prioridad inexistente, revisión no booleana, motivo vacío) se trata como fallo: el ticket sale `otro` / `normal` / revisión `true` (`error_ia`) y la calificación sigue.
+Cualquier salida fuera de dominio (categoría o prioridad inexistente, revisión no booleana, motivo vacío) se trata como fallo, y hay dos salidas según el flujo:
+
+- **Lote del reto** (`POST /api/clasificador/lote` y `lote/archivo`): contrato estricto del PDF — el ticket sale `otro` / `normal` / revisión `true` (`error_ia`) y el lote sigue.
+- **Flujos de producción** (`POST /api/tickets` de un cliente y `POST /api/clasificador/analizar`): el motor local rescata la clasificación con el texto real, para que una cuota agotada no mande todo a revisión manual. La revisión queda como la dicte el motor local (claro → `false`, ambiguo → `true`) y el motivo aclara que el modelo vivo no respondió.
 
 ## Rotación de modelos
 
@@ -64,11 +67,17 @@ La cadena por defecto usa modelos: `gemini-3.8-flash` → `gemini-3.6-flash` →
 | `GET /api/tickets/:id` | Detalle con hilo y clasificaciones |
 | `PATCH /api/tickets/:id` | Cambiar estado / atención (admin) |
 | `POST /api/tickets/:id/cerrar` | Cerrar ticket |
-| `POST /api/tickets/:id/respuestas` | Responder en el hilo |
+| `POST /api/tickets/:id/respuestas` | Responder en el hilo (respaldo REST del chat) |
 | `POST /api/clasificador/analizar` | Clasificar un texto suelto (admin) |
 | `POST /api/clasificador/lote` | Procesar `tickets.json` del servidor |
 | `POST /api/clasificador/lote/archivo` | Carga masiva: `.json` o `.xlsx` hasta 2 MB |
 | `GET /api/clasificador/lote/ultimo` | Última ejecución guardada |
+
+## Chat en vivo (WebSocket)
+
+La conversación de cada ticket corre sobre socket.io (namespace `/chat`), no sobre peticiones HTTP por mensaje. La sesión se verifica por JWT en el apretón de manos; entrar a la sala de un ticket exige las mismas reglas de acceso que el REST.
+
+La velocidad está en el orden: al recibir un mensaje válido el gateway lo difunde a la sala como copia provisional al instante, mientras guarda la respuesta en PostgreSQL —que está en otra región y cuesta cientos de milisegundos por consulta—; la confirmación definitiva reemplaza la copia y, si el guardado falla, la copia se retira. La señal de "escribiendo" y los cambios de estado viajan por el mismo canal, y el front cae al endpoint REST de respuestas solo si el WebSocket lleva unos segundos caído.
 
 ## Errores
 
@@ -80,12 +89,18 @@ El filtro de excepciones traduce todo a frases para personas ("Algo salió inesp
 npm test
 ```
 
-Pruebas exigidas por el ejercicio:
+Pruebas exigidas por el ejercicio, con entrada y salida esperada (`npm test` cubre las cuatro; en la pestaña "Clasificación IA" de la consola se repiten en vivo):
 
 1. Solicitud clara con categoría y prioridad esperadas.
+   - Entrada: `{"id":"T02","texto":"Me llegaron dos facturas por la misma compra. ¿Me ayudan a revisar el cobro?"}` → `facturacion` / `normal` / `revision: false`.
+   - Entrada: `{"id":"T03","texto":"El sistema de ventas se cierra al confirmar cualquier pedido. Tenemos todas las cajas paradas y no hay otra forma de registrar pedidos."}` → `falla_tecnica` / `alta` / `revision: false`.
 2. Solicitud ambigua que queda en revisión.
+   - Entrada: `{"id":"T04","texto":"Desde el cambio de ayer me sale un aviso y no me deja avanzar. ¿Me ayudan?"}` → `otro` / `normal` / `revision: true`, con motivo que explica la ambigüedad.
 3. Texto vacío o con espacios resuelto antes del clasificador.
+   - Entrada: `{"id":"T05","texto":"   "}` → `otro` / `normal` / `revision: true` por `precheck`, sin llamar al modelo.
 4. Respuesta inválida o fallo del clasificador sin perder el resto del lote.
+   - En `npm test` el clasificador se reemplaza por uno que revienta en un ticket del medio: ese sale `otro` / `normal` / `revision: true` (`error_ia`) y los demás siguen normalmente. En vivo, una `GEMINI_API_KEY` inválida produce el mismo resultado por ticket sin tumbar el lote.
+   - En los flujos de producción (crear ticket, pestaña "Clasificación IA") el mismo fallo se rescata con el motor local: la salida del caso 4 es exclusiva del lote, que es donde el PDF la exige.
 
 ## Archivos de prueba
 
@@ -114,6 +129,8 @@ Respuestas que vienen del chat: la definición de la regla de prioridad. Respues
 ## Una decisión técnica
 
 La salida del modelo no se confía a la buena fe: se fuerza con `responseSchema` (enum cerrado) y aun así se valida campo por campo en el servidor, igual que la del modo local. Un modelo puede alucinar o cambiar de formato un día cualquiera; el contrato del ejercicio (categoría, prioridad, revisión, motivo) tiene que cumplirse siempre, y si no se cumple, el ticket pasa a revisión humana en vez de romper el lote.
+
+La segunda: ante un fallo del modelo en vivo, el lote del reto cumple la salida estricta del PDF (`otro` / `normal` / revisión `true`) porque es la salida que se evalúa, pero los flujos de producción (crear ticket, analizar en la consola) se rescatan con el motor local por reglas. Una cuota agotada a las 3 a. m. no puede significar que todos los tickets de la noche amanezcan en revisión manual: el sistema sigue clasificando, marca como revisión solo lo que el motor local considera ambiguo, y el motivo deja rastro de que el modelo vivo no respondió. Ambas conductas se prueban en `npm test`.
 
 ## Un pendiente
 

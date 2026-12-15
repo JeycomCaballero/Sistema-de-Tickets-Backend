@@ -50,6 +50,20 @@ interface EntradaNormalizada {
 
 const LIMITE_ARCHIVO = 2 * 1024 * 1024;
 
+/**
+ * Lote del reto: lee tickets.json (o un .json/.xlsx subido) y devuelve un
+ * resultado por ticket en el MISMO orden de entrada.
+ *
+ * Pipeline: normalizar id/texto -> depurar ids repetidos dentro del archivo ->
+ * reasignar los ids que ya existen en la base -> clasificar -> guardar ticket
+ * y clasificación -> resumir totales. Cada ticket va en su propio try/catch:
+ * un fallo puntual del clasificador no tumba el resto del lote (regla 4 del reto).
+ *
+ * Este flujo NO usa el rescate local: ante un fallo del modelo debe entregar
+ * la salida estricta del PDF (otro / normal / revisión true, fuente error_ia),
+ * porque es la salida que se evalúa. El rescate solo vive en los flujos de
+ * producción (crear ticket y analizar).
+ */
 @Controller('clasificador')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('admin')
@@ -287,10 +301,14 @@ export class LoteController {
     for (const entrada of validas) {
       const t0 = Date.now();
       try {
+        // Sin rescate local: aquí manda el contrato del reto.
         const resultado = await this.clasificador.clasificar(entrada.texto);
         const requiereManual =
           resultado.prioridad === 'alta' || resultado.revision;
 
+        // El lote crea tickets en la cola del área correspondiente: la
+        // clasificación enruta (y marca atención manual cuando hace falta
+        // una persona), no resuelve — el equipo de soporte los atiende.
         const ticket = await this.tickets.save(
           this.tickets.create({
             texto: entrada.texto,

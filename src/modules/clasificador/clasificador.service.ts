@@ -1,3 +1,16 @@
+/**
+ * Motor de clasificación automática de solicitudes — el "helper" del sistema.
+ *
+ * Cadena de decisión, de la más barata a la más cara:
+ *   1. precheck: el texto vacío se resuelve sin gastar una llamada al modelo.
+ *   2. motor local por reglas: corre sin credenciales y sirve de respaldo.
+ *   3. modelo Gemini en vivo: salida forzada a JSON y validada campo por campo.
+ *
+ * Ante un fallo del modelo hay dos salidas, y la elige quien llama:
+ *   - lote del reto: contrato estricto del PDF (otro / normal / revisión true).
+ *   - flujos de producción (crear ticket, analizar): rescate con el motor local
+ *     para que una cuota agotada no mande todo a revisión manual.
+ */
 import { Injectable, Logger } from '@nestjs/common';
 import type {
   Categoria,
@@ -44,6 +57,10 @@ export interface ClasificacionResultado {
   intercambioIa: Record<string, unknown>;
 }
 
+export interface OpcionesClasificar {
+  rescateLocal?: boolean;
+}
+
 @Injectable()
 export class ClasificadorService {
   private readonly logger = new Logger(ClasificadorService.name);
@@ -59,11 +76,16 @@ export class ClasificadorService {
     this.modelos = [...new Set([...deEnv, ...MODELOS_2026])];
   }
 
-  async clasificar(texto: string): Promise<ClasificacionResultado> {
+  async clasificar(
+    texto: string,
+    opciones?: OpcionesClasificar,
+  ): Promise<ClasificacionResultado> {
     const registro: Record<string, unknown> = {
       ts: new Date().toISOString(),
     };
 
+    // Regla del reto: el vacío se resuelve ANTES del modelo y siempre queda
+    // en revisión humana. Ahorra la llamada y evita pagar por texto sin contenido.
     if (!texto || !texto.trim()) {
       return {
         categoria: 'otro',
@@ -76,6 +98,8 @@ export class ClasificadorService {
       };
     }
 
+    // Sin llave no hay modelo en vivo: clasifica el motor local con las mismas
+    // validaciones, para que el sistema siga operando sin credenciales.
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || !apiKey.trim()) {
       const resultado = this.reglasLocales(texto);
@@ -115,6 +139,8 @@ export class ClasificadorService {
             },
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              // temperature 0 + esquema cerrado: la salida del modelo no se deja
+              // a la buena fe; aun así se valida campo por campo al recibir.
               generationConfig: {
                 temperature: 0,
                 responseMimeType: 'application/json',
@@ -165,7 +191,7 @@ export class ClasificadorService {
             continue;
           }
           registro.error = 'HTTP ' + respuesta.status + ': ' + crudo.slice(0, 300);
-          return this.falloIA(registro);
+          return this.falloIA(registro, texto, opciones);
         }
 
         const json = JSON.parse(crudo) as {
@@ -174,7 +200,7 @@ export class ClasificadorService {
         const textoRespuesta = json.candidates?.[0]?.content?.parts?.[0]?.text;
         if (!textoRespuesta) {
           registro.error = 'Gemini no devolvio texto en candidates[0]';
-          return this.falloIA(registro);
+          return this.falloIA(registro, texto, opciones);
         }
 
         const limpio = textoRespuesta
@@ -192,6 +218,9 @@ export class ClasificadorService {
           datos = JSON.parse(limpio.slice(inicio, fin + 1)) as Record<string, unknown>;
         }
 
+        // Validación campo por campo: dominio cerrado, booleano real y motivo con
+        // contenido. Cualquier incumplimiento cuenta como fallo y activa la
+        // ruta de contrato/rescate, nunca rompe el lote.
         const categoria = CATEGORIAS.includes(datos.categoria as Categoria)
           ? (datos.categoria as Categoria)
           : null;
@@ -208,7 +237,7 @@ export class ClasificadorService {
           registro.error =
             'Salida invalida del clasificador (campos faltantes o fuera de dominio)';
           registro.salidaParseada = datos;
-          return this.falloIA(registro);
+          return this.falloIA(registro, texto, opciones);
         }
 
         return {
@@ -231,13 +260,13 @@ export class ClasificadorService {
           continue;
         }
         registro.error = 'Error llamando a Gemini: ' + (error as Error).message;
-        return this.falloIA(registro);
+        return this.falloIA(registro, texto, opciones);
       }
     }
 
     registro.error =
       'Todos los modelos estan en pausa por cuota o demora. Intenta de nuevo mas tarde.';
-    return this.falloIA(registro);
+    return this.falloIA(registro, texto, opciones);
   }
 
   private elegirModelo(): string | null {
@@ -263,8 +292,19 @@ export class ClasificadorService {
     this.indiceModelo = 0;
   }
 
-  private falloIA(registro: Record<string, unknown>): ClasificacionResultado {
+  /**
+   * Fallo del modelo en vivo. El lote del reto exige la salida estricta del
+   * PDF (otro / normal / revisión true, fuente error_ia); los flujos de
+   * producción piden rescate: el motor local clasifica para que una cuota
+   * agotada no mande todo a revisión manual.
+   */
+  private falloIA(
+    registro: Record<string, unknown>,
+    texto: string,
+    opciones?: OpcionesClasificar,
+  ): ClasificacionResultado {
     this.logger.warn('Clasificador IA fallo: ' + String(registro['error']));
+    if (opciones?.rescateLocal) return this.rescatarPorReglas(texto, registro);
     return {
       categoria: 'otro',
       prioridad: 'normal',
@@ -276,6 +316,28 @@ export class ClasificadorService {
     };
   }
 
+  /**
+   * Rescate de producción: el motor local decide con el texto real. La
+   * revisión queda como la dicte ese motor (claro -> false, ambiguo -> true),
+   * no se fuerza a true, y el motivo explica que el modelo vivo no respondió.
+   */
+  private rescatarPorReglas(
+    texto: string,
+    registro: Record<string, unknown>,
+  ): ClasificacionResultado {
+    const resultado = this.reglasLocales(texto);
+    return {
+      ...resultado,
+      motivo: 'Modelo en vivo no disponible: ' + resultado.motivo,
+      intercambioIa: { ...registro, rescatadoPor: 'motor-local' },
+    };
+  }
+
+  /**
+   * Motor local: las reglas del reto escritas como expresiones. Corre sin
+   * credenciales y sin latencia, con las mismas cuatro categorías y la misma
+   * puerta de prioridad alta ("operación detenida sin alternativa").
+   */
   private reglasLocales(
     texto: string,
   ): Omit<ClasificacionResultado, 'intercambioIa'> {
@@ -286,6 +348,8 @@ export class ClasificadorService {
     const esFalla = /(error|falla|fallo|no funciona|lent|crashea|cuelga|congel|caid|se cierra|se cierre|no arranca)/.test(
 t);
 
+    // Ambigüedad: texto vago o que enciende varias categorías a la vez. Mejor
+    // revisión humana que adivinar — es la regla 3 del reto.
     const vago = /(aviso|algo raro|no s[eé] qu[eé]|no me deja avanzar|no se qu[eé] hacer|pasa algo)/.test(t);
     const senales = Number(esAcceso) + Number(esFacturacion) + Number(esFalla);
     const esAmbiguo = vago || senales >= 2;
