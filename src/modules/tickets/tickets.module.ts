@@ -14,5 +14,7 @@ import { ClasificadorModule } from '../clasificador/clasificador.module';
   ],
   controllers: [TicketsController],
   providers: [TicketsService],
+  // El gateway del chat delega el guardado en este servicio.
+  exports: [TicketsService],
 })
 export class TicketsModule {}

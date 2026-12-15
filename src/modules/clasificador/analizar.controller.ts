@@ -22,6 +22,8 @@ export class AnalizarController {
   @Post('analizar')
   @Throttle({ clasificador: { limit: 20, ttl: 60_000 } })
   analizar(@Body() dto: AnalizarDto) {
-    return this.clasificador.clasificar(dto.texto);
+    // Consola de administración: con rescate local, para que una cuota agotada
+    // no deje la pestaña "Clasificación IA" mandando todo a revisión manual.
+    return this.clasificador.clasificar(dto.texto, { rescateLocal: true });
   }
 }
